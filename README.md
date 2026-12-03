@@ -72,6 +72,7 @@ export PATH="$HOME/.local/bin:$PATH"
 * **このリポジトリの `dependabot-review.yml`**: Dependabot の PR に日本語の確認リストを自動コメントし，メジャー更新には `major-update` ラベルを付けます．Dependabot シークレット `SLACK_WEBHOOK_URL` を登録すると Slack にも通知します（AI は使いません）．
 * **このリポジトリの `action-smoke-test.yml`**: `common-ci.yml` が使う外部アクションを同じ版で実際に動かします．両ファイルの参照がずれると `pytest` が失敗します．
 * **マージ後の反映**: ほかのリポジトリは `common-ci.yml@v1` を参照しているため，マージ後に新しいタグを付けて `v1` を移動するまで反映されません．
+* **このリポジトリの `tag-reminder.yml`**: `common-ci.yml` の変更が `main` に入ると，次のタグ名と `v1` を移動するコマンドを Slack に投稿します（Actions シークレット `SLACK_WEBHOOK_URL` が必要です）．
 
 ## 制御オプション・スキップ方法
 
