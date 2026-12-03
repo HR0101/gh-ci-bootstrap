@@ -1,0 +1,182 @@
+name: Dependabot PR 確認
+
+# Dependabot が作った PR に対して，Slack 通知と確認リストのコメントを自動で行う．
+# AI は使わず，決まった処理だけを GitHub Actions 上で実行する．
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  REPO: ${{ github.repository }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+  PR_URL: ${{ github.event.pull_request.html_url }}
+  PR_TITLE: ${{ github.event.pull_request.title }}
+
+jobs:
+  notify:
+    name: Slack 通知
+    # Dependabot 自身が作成・更新した PR のうち，新しく作られたときだけ通知する
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.action != 'synchronize'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: 更新内容の取得
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Slack へ投稿
+        env:
+          # Dependabot が起動したワークフローでは Dependabot シークレットが使われる
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+            echo "::notice::Dependabot シークレット SLACK_WEBHOOK_URL が未登録のため，Slack 通知をスキップしました．"
+            exit 0
+          fi
+          case "$UPDATE_TYPE" in
+            version-update:semver-major) kind="メジャー更新・要注意" ;;
+            version-update:semver-minor) kind="マイナー更新" ;;
+            version-update:semver-patch) kind="パッチ更新" ;;
+            *) kind="更新" ;;
+          esac
+          payload="${RUNNER_TEMP}/slack-payload.json"
+          # Slack の書式記号（& < >）を無害化してから本文を組み立てる
+          jq -n \
+            --arg repo "$REPO" --arg kind "$kind" --arg url "$PR_URL" \
+            --arg num "$PR_NUMBER" --arg title "$PR_TITLE" '
+            def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+            {text: "[\($repo | esc)] Dependabot が PR を作成しました（\($kind)）\n<\($url)|#\($num) \($title | esc)>"}
+          ' > "$payload"
+          curl --fail --silent --show-error --max-time 15 \
+            -H 'Content-Type: application/json' \
+            --data @"$payload" \
+            "$SLACK_WEBHOOK_URL" > /dev/null
+          echo "Slack へ通知しました．"
+
+  checklist:
+    name: 確認リストとラベル
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MAJOR_LABEL: "major-update"
+      COMMENT_MARKER: "<!-- dependabot-review -->"
+      COMMON_CI: ".github/workflows/common-ci.yml"
+    steps:
+      - name: 更新内容の取得
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: メジャー更新ラベルを付ける
+        if: ${{ steps.meta.outputs.update-type == 'version-update:semver-major' }}
+        run: |
+          set -euo pipefail
+          gh label create "$MAJOR_LABEL" --repo "$REPO" --color B60205 \
+            --description "メジャー更新（使い方が変わる可能性あり）" --force
+          gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/labels" \
+            -f "labels[]=${MAJOR_LABEL}" > /dev/null
+
+      - name: ワークフロー定義の取得
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+
+      - name: 確認リストをコメント
+        env:
+          DEPS_JSON: ${{ steps.meta.outputs.updated-dependencies-json }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        run: |
+          set -euo pipefail
+
+          # 部品を使っている共通 CI のジョブ名を，読点区切りで返す
+          find_jobs() {
+            awk -v dep="$1" '
+              /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
+              in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = $1; sub(/:$/, "", job); next }
+              in_jobs && /^    name:[[:space:]]/ { job = $0; sub(/^    name:[[:space:]]*/, "", job); next }
+              index($0, "uses: " dep "@") { print job }
+            ' "$COMMON_CI" | sort -u | awk 'NR > 1 { printf "，" } { printf "%s", $0 } END { print "" }'
+          }
+
+          body_file="${RUNNER_TEMP}/dependabot-review.md"
+          {
+            echo "$COMMENT_MARKER"
+            echo "### Dependabot 更新の確認リスト"
+            echo
+            if [ "$UPDATE_TYPE" = "version-update:semver-major" ]; then
+              echo "> **【注意】メジャー更新を含みます．** 使い方が変わっている可能性があるため，リリースノートの Breaking changes を必ず確認してください．"
+              echo
+            fi
+            echo "| 部品 | 更新前 | 更新後 | 種類 |"
+            echo "|---|---|---|---|"
+            jq -r '
+              {"version-update:semver-major": "メジャー", "version-update:semver-minor": "マイナー", "version-update:semver-patch": "パッチ"} as $kinds
+              | .[]
+              | "| `\(.dependencyName)` | \(.prevVersion // "-") | \(.newVersion // "-") | \($kinds[.updateType] // .updateType // "-") |"
+            ' <<<"$DEPS_JSON"
+            echo
+            echo "**影響する共通 CI（common-ci.yml）のジョブ**"
+            echo
+            while IFS= read -r dep; do
+              jobs="$(find_jobs "$dep")"
+              if [ -n "$jobs" ]; then
+                echo "- \`${dep}\`：${jobs}"
+              else
+                echo "- \`${dep}\`：共通 CI では使われていません（このリポジトリ専用の部品です）"
+              fi
+            done < <(jq -r '.[].dependencyName' <<<"$DEPS_JSON")
+            cat <<'MD'
+
+          **マージ前の確認**
+
+          - [ ] PR 本文のリリースノートで，使い方が変わる変更（Breaking changes）がないか確認した
+          - [ ] 「部品の動作確認」ワークフローが成功している（共通 CI の部品を更新した場合）
+          - [ ] 「CI」ワークフローが成功している
+
+          **マージ後**
+
+          - [ ] ほかのリポジトリへ反映するため，新しいタグ（例：`v1.0.6`）を付けて `v1` タグを移動した
+
+          <sub>このコメントは GitHub Actions が自動で作成・更新しています（AI は使っていません）．</sub>
+          MD
+          } > "$body_file"
+
+          # 以前の確認リストがあれば書き換え，なければ新しくコメントする
+          comment_id="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${COMMENT_MARKER}\"))) | .id" \
+            | awk 'NR == 1')"
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${comment_id}" -F "body=@${body_file}" > /dev/null
+            echo "確認リストを更新しました．"
+          else
+            gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -F "body=@${body_file}" > /dev/null
+            echo "確認リストをコメントしました．"
+          fi

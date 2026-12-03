@@ -66,6 +66,13 @@ export PATH="$HOME/.local/bin:$PATH"
 * **Flutter / Dart（`flutter-dart`）**: `pubspec.yaml` から Flutter / Dart を判別し `pub get`・`analyze`・`test` を実行
 * **.NET / C#（`dotnet`）**: Unity（`ProjectSettings/`）やモバイル専用ワークロードを除外し，`restore`・`build`・`test` を実行
 
+## Dependabot の PR 確認
+
+* **生成される `dependabot.yml`**: 毎週月曜 12:00（日本時間）にチェックし，minor・patch は 1 つの PR にまとめ，公開から 7 日たった版だけを提案します．`git config hooks.ciOwner`（または `GH_CI_OWNER`）のユーザーを PR の担当者にするため，GitHub 通知が届きます．
+* **このリポジトリの `dependabot-review.yml`**: Dependabot の PR に日本語の確認リストを自動コメントし，メジャー更新には `major-update` ラベルを付けます．Dependabot シークレット `SLACK_WEBHOOK_URL` を登録すると Slack にも通知します（AI は使いません）．
+* **このリポジトリの `action-smoke-test.yml`**: `common-ci.yml` が使う外部アクションを同じ版で実際に動かします．両ファイルの参照がずれると `pytest` が失敗します．
+* **マージ後の反映**: ほかのリポジトリは `common-ci.yml@v1` を参照しているため，マージ後に新しいタグを付けて `v1` を移動するまで反映されません．
+
 ## 制御オプション・スキップ方法
 
 * **ローカル手動チェック**: `ci-check`（全体），`ci-check --staged`（ステージ済みのみ），`ci-check --doctor`（依存ツール診断），`ci-check --strict-emoji`（`U+FE0F` 無しの記号も厳格検出）

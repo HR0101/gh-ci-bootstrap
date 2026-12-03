@@ -16,6 +16,7 @@ set -euo pipefail
 # 環境変数:
 #   GH_CI_TEMPLATE=/path/to.yml  : ci.yml テンプレートの上書き
 #   GH_CI_MINIMAL=1              : ci.yml のみ生成（dependabot/editorconfig/gitattributes 省略）
+#   GH_CI_OWNER=<username>       : Dependabot の PR の担当者（未指定時は git config hooks.ciOwner）
 # =============================================================================
 
 usage() {
@@ -145,9 +146,15 @@ if [ "${GH_CI_MINIMAL:-}" != "1" ] && [ "${GH_CI_MINIMAL:-}" != "true" ]; then
   DEP_REL=".github/dependabot.yml"
   DEP_FILE="$REPO_ROOT/$DEP_REL"
   DEP_GEN="$SHARE_DIR/generate_dependabot.py"
+  # Dependabot の PR の担当者（GitHub 通知の宛先）．未設定なら担当者なしで生成する
+  DEP_ASSIGNEE="${GH_CI_OWNER:-$(git config --get hooks.ciOwner 2>/dev/null || true)}"
   if [ ! -e "$DEP_FILE" ] && [ ! -L "$DEP_FILE" ] && [ -f "$DEP_GEN" ]; then
     mkdir -p "$REPO_ROOT/.github"
-    if python3 "$DEP_GEN" "$REPO_ROOT" > "$DEP_FILE"; then
+    dep_args=("$REPO_ROOT")
+    if [ -n "$DEP_ASSIGNEE" ]; then
+      dep_args+=(--assignee "$DEP_ASSIGNEE")
+    fi
+    if python3 "$DEP_GEN" "${dep_args[@]}" > "$DEP_FILE"; then
       echo "[ci-init] Generated $DEP_REL." >&2
       files_to_commit+=("$DEP_REL")
     else

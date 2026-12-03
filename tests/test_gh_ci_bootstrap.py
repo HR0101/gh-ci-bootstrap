@@ -14,6 +14,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMMON_CI = REPO_ROOT / ".github" / "workflows" / "common-ci.yml"
 REPO_CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+SMOKE_TEST_WF = REPO_ROOT / ".github" / "workflows" / "action-smoke-test.yml"
 CI_TEMPLATE = REPO_ROOT / "templates" / "ci.yml"
 REPO_CHECK_PY = REPO_ROOT / "scripts" / "repo_check.py"
 DEPENDABOT_GEN = REPO_ROOT / "scripts" / "generate_dependabot.py"
@@ -395,6 +396,41 @@ def test_dependabot_generator():
         res = run([sys.executable, str(DEPENDABOT_GEN), str(tmp)])
         for needle in ('"github-actions"', '"bun"', '"uv"', '"swift"', '"pub"', '"docker"', "minor-and-patch:"):
             assert needle in res.stdout
+        # 実行日時と公開後の待機日数は全エコシステムに入る
+        for needle in ('day: "monday"', 'time: "12:00"', 'timezone: "Asia/Tokyo"', "default-days: 7"):
+            assert res.stdout.count(needle) == res.stdout.count("package-ecosystem:")
+        # 担当者は指定したときだけ入る
+        assert "assignees:" not in res.stdout
+
+        res_assignee = run([sys.executable, str(DEPENDABOT_GEN), str(tmp), "--assignee", "test-user"])
+        assert res_assignee.stdout.count('      - "test-user"') == res_assignee.stdout.count("package-ecosystem:")
+
+        # YAML を壊しうる不正なユーザー名は警告して担当者なしにする
+        res_invalid = run([sys.executable, str(DEPENDABOT_GEN), str(tmp), "--assignee", 'bad"\nname'])
+        assert "assignees:" not in res_invalid.stdout
+        assert "invalid GitHub username" in res_invalid.stderr
+
+        res_usage = run([sys.executable, str(DEPENDABOT_GEN), str(tmp), "--assignee"], check=False)
+        assert res_usage.returncode == 2
+
+
+def collect_action_refs(workflow: Path) -> set[str]:
+    """ワークフロー内の外部アクション参照（owner/repo@ref）を集める．"""
+    refs = set()
+    for m in re.finditer(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)", workflow.read_text(encoding="utf-8"), re.MULTILINE):
+        ref = m.group(1)
+        if not ref.startswith("./") and not ref.startswith("actions/checkout@"):
+            refs.add(ref)
+    return refs
+
+
+def test_smoke_test_workflow_matches_common_ci_actions():
+    # 部品の動作確認ワークフローが common-ci.yml と同じ版の部品を試していることを保証する
+    common_refs = collect_action_refs(COMMON_CI)
+    smoke_refs = collect_action_refs(SMOKE_TEST_WF)
+    assert common_refs, "common-ci.yml から外部アクションを検出できませんでした"
+    assert common_refs - smoke_refs == set(), f"スモークテストに未追加: {sorted(common_refs - smoke_refs)}"
+    assert smoke_refs - common_refs == set(), f"common-ci.yml に存在しない参照: {sorted(smoke_refs - common_refs)}"
 
 
 def test_install_uninstall_wrapper_hooks_and_ci_init_edge_cases():

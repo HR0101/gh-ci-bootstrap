@@ -3,7 +3,20 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
+
+# Dependabot のチェック日時（毎週月曜 12:00，日本時間）
+SCHEDULE_INTERVAL = "weekly"
+SCHEDULE_DAY = "monday"
+SCHEDULE_TIME = "12:00"
+SCHEDULE_TIMEZONE = "Asia/Tokyo"
+# 公開から何日たった版だけを提案するか（乗っ取られた直後の版を避ける）
+COOLDOWN_DAYS = 7
+# 同時に開いておく PR の上限
+OPEN_PULL_REQUESTS_LIMIT = 5
+# GitHub のユーザー名の形式（英数字とハイフン，先頭は英数字，最大39文字）
+GITHUB_LOGIN_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 
 def detect_ecosystems(repo_root: str) -> list[tuple[str, str]]:
@@ -51,7 +64,12 @@ def detect_ecosystems(repo_root: str) -> list[tuple[str, str]]:
     return ecosystems
 
 
-def render_dependabot_yaml(ecosystems: list[tuple[str, str]]) -> str:
+def is_valid_github_login(login: str) -> bool:
+    """担当者として YAML へ書き出しても安全な GitHub ユーザー名かを判定する．"""
+    return GITHUB_LOGIN_PATTERN.fullmatch(login) is not None
+
+
+def render_dependabot_yaml(ecosystems: list[tuple[str, str]], assignee: str | None = None) -> str:
     lines = [
         "version: 2",
         "updates:",
@@ -61,8 +79,20 @@ def render_dependabot_yaml(ecosystems: list[tuple[str, str]]) -> str:
             f'  - package-ecosystem: "{eco}"',
             f'    directory: "{directory}"',
             "    schedule:",
-            '      interval: "weekly"',
-            "    open-pull-requests-limit: 5",
+            f'      interval: "{SCHEDULE_INTERVAL}"',
+            f'      day: "{SCHEDULE_DAY}"',
+            f'      time: "{SCHEDULE_TIME}"',
+            f'      timezone: "{SCHEDULE_TIMEZONE}"',
+            "    cooldown:",
+            f"      default-days: {COOLDOWN_DAYS}",
+            f"    open-pull-requests-limit: {OPEN_PULL_REQUESTS_LIMIT}",
+        ])
+        if assignee:
+            lines.extend([
+                "    assignees:",
+                f'      - "{assignee}"',
+            ])
+        lines.extend([
             "    groups:",
             "      minor-and-patch:",
             "        update-types:",
@@ -72,13 +102,32 @@ def render_dependabot_yaml(ecosystems: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main() -> None:
-    if len(sys.argv) < 2:
-        print("Usage: generate_dependabot.py <repo_root>", file=sys.stderr)
+def parse_args(argv: list[str]) -> tuple[str, str | None]:
+    """コマンドライン引数から対象ディレクトリと担当者を取り出す．"""
+    usage = "Usage: generate_dependabot.py <repo_root> [--assignee <github-username>]"
+    if len(argv) < 2:
+        print(usage, file=sys.stderr)
         sys.exit(2)
-    repo_root = sys.argv[1]
+    repo_root = argv[1]
+    assignee: str | None = None
+    rest = argv[2:]
+    while rest:
+        if rest[0] == "--assignee" and len(rest) >= 2:
+            assignee = rest[1].strip() or None
+            rest = rest[2:]
+        else:
+            print(usage, file=sys.stderr)
+            sys.exit(2)
+    if assignee is not None and not is_valid_github_login(assignee):
+        print(f"[generate_dependabot] Warning: invalid GitHub username {assignee!r}; assignees omitted.", file=sys.stderr)
+        assignee = None
+    return repo_root, assignee
+
+
+def main() -> None:
+    repo_root, assignee = parse_args(sys.argv)
     ecosystems = detect_ecosystems(repo_root)
-    sys.stdout.write(render_dependabot_yaml(ecosystems))
+    sys.stdout.write(render_dependabot_yaml(ecosystems, assignee))
 
 
 if __name__ == "__main__":
