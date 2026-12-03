@@ -1,0 +1,159 @@
+name: 部品の動作確認
+
+# common-ci.yml が使う外部アクション（部品）を，同じ版で実際に動かして確認する．
+# このリポジトリ自身の CI では Node.js などのジョブがスキップされるため，
+# Dependabot が部品を更新したときに壊れていないかをここで確かめる．
+# common-ci.yml と同じ参照（SHA）を使うこと．ずれていると pytest が失敗する．
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/common-ci.yml"
+      - ".github/workflows/action-smoke-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 確認に使う版（common-ci.yml の既定値に合わせる）
+  NODE_MAJOR: "22"
+  PNPM_MAJOR: "9"
+  PNPM_PINNED_VERSION: "9.15.9"
+  PYTHON_VERSION: "3.12"
+  DOTNET_VERSION: "8.0.x"
+
+jobs:
+  node:
+    name: Node.js・pnpm（既定の版）・Bun
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_MAJOR }}
+
+      - name: Set up pnpm (default version)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: 動作確認
+        run: |
+          set -euo pipefail
+          node_version="$(node --version)"
+          pnpm_version="$(pnpm --version)"
+          echo "node ${node_version} / pnpm ${pnpm_version} / bun $(bun --version)"
+          case "$node_version" in
+            "v${NODE_MAJOR}."*) ;;
+            *) echo "::error::Node.js の版が想定と異なります: ${node_version}"; exit 1 ;;
+          esac
+          case "$pnpm_version" in
+            "${PNPM_MAJOR}."*) ;;
+            *) echo "::error::pnpm の版が想定と異なります: ${pnpm_version}"; exit 1 ;;
+          esac
+          printf '%s\n' '{ "name": "smoke", "private": true }' > package.json
+          pnpm install
+          bun install
+
+  pnpm-package-manager:
+    name: pnpm（package.json の packageManager 指定）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: packageManager を指定した package.json を用意
+        run: |
+          printf '{ "name": "smoke", "private": true, "packageManager": "pnpm@%s" }\n' "$PNPM_PINNED_VERSION" > package.json
+
+      - name: Set up pnpm (from packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: 動作確認
+        run: |
+          set -euo pipefail
+          pnpm_version="$(pnpm --version)"
+          echo "pnpm ${pnpm_version}"
+          if [ "$pnpm_version" != "$PNPM_PINNED_VERSION" ]; then
+            echo "::error::packageManager の版（${PNPM_PINNED_VERSION}）が使われていません: ${pnpm_version}"
+            exit 1
+          fi
+
+  python:
+    name: uv・Python
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 最小の Python プロジェクトを用意
+        run: |
+          cat > pyproject.toml <<'TOML'
+          [project]
+          name = "smoke"
+          version = "0.0.0"
+          requires-python = ">=3.9"
+          dependencies = []
+          TOML
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 動作確認
+        run: |
+          set -euo pipefail
+          uv --version
+          python --version
+          uv lock
+          uv sync
+          uv run python -c 'print("uv ok")'
+
+  flutter:
+    name: Flutter
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 動作確認
+        run: flutter --version
+
+  dart:
+    name: Dart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+
+      - name: 動作確認
+        run: dart --version
+
+  dotnet:
+    name: .NET
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: 動作確認
+        run: dotnet --list-sdks

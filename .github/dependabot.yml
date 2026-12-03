@@ -2,6 +2,22 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    # 毎週月曜 12:00（日本時間）にチェックする
     schedule:
       interval: "weekly"
+      day: "monday"
+      time: "12:00"
+      timezone: "Asia/Tokyo"
+    # 公開から7日たった版だけを提案し，乗っ取られた直後の版を取り込む危険を下げる
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
+    # PR を作るたびに担当者へ割り当て，GitHub 通知を届ける
+    assignees:
+      - "HR0101"
+    # 小さな更新（minor・patch）は1つの PR にまとめる
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
