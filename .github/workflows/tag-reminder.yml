@@ -1,0 +1,59 @@
+name: タグ移動のリマインド
+
+# common-ci.yml の変更が main に入ったら，ほかのリポジトリへ反映するための
+# タグ移動コマンドを Slack に投稿する．AI は使わず，決まった処理だけを行う．
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - ".github/workflows/common-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  remind:
+    name: Slack にタグ移動のコマンドを投稿
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      TARGET_SHA: ${{ github.sha }}
+      MAJOR_TAG: "v1"
+      # push で起動するため，Dependabot シークレットではなく Actions シークレットを使う
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - name: 次のタグ名を決めて投稿
+        run: |
+          set -euo pipefail
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+            echo "::notice::Actions シークレット SLACK_WEBHOOK_URL が未登録のため，Slack 通知をスキップしました．"
+            exit 0
+          fi
+
+          # v1 がすでにこのコミットを指していれば何もしない
+          current_sha="$(gh api "repos/${REPO}/git/ref/tags/${MAJOR_TAG}" --jq '.object.sha' 2>/dev/null || true)"
+          if [ "$current_sha" = "$TARGET_SHA" ]; then
+            echo "${MAJOR_TAG} はすでに ${TARGET_SHA} を指しているため，投稿しません．"
+            exit 0
+          fi
+
+          # 既存の v1.0.N のうち最大の N を探し，次のタグ名を決める
+          latest_patch="$(gh api --paginate "repos/${REPO}/git/matching-refs/tags/${MAJOR_TAG}.0." --jq '.[].ref' \
+            | sed -n "s|^refs/tags/${MAJOR_TAG}\.0\.\([0-9][0-9]*\)$|\1|p" | sort -n | tail -n 1)"
+          next_tag="${MAJOR_TAG}.0.$(( ${latest_patch:--1} + 1 ))"
+
+          commands="git fetch origin && git tag ${next_tag} ${TARGET_SHA} && git tag -f ${MAJOR_TAG} ${TARGET_SHA} && git push origin refs/tags/${next_tag} && git push -f origin refs/tags/${MAJOR_TAG}"
+          payload="${RUNNER_TEMP}/slack-payload.json"
+          jq -n \
+            --arg repo "$REPO" --arg tag "$next_tag" --arg major "$MAJOR_TAG" --arg cmd "$commands" \
+            --arg url "https://github.com/${REPO}/commit/${TARGET_SHA}" --arg short "${TARGET_SHA:0:7}" '
+            {text: "[\($repo)] common-ci.yml の変更が main に入りました（<\($url)|\($short)>）．\nほかのリポジトリへ反映するには，手元の gh-ci-bootstrap で次を実行して \($tag) を作り，\($major) を移動してください（Claude Code では入力欄の先頭に ! を付けて実行できます）．\n```\n\($cmd)\n```"}
+          ' > "$payload"
+          curl --fail --silent --show-error --max-time 15 \
+            -H 'Content-Type: application/json' \
+            --data @"$payload" \
+            "$SLACK_WEBHOOK_URL" > /dev/null
+          echo "Slack へ ${next_tag} の作成と ${MAJOR_TAG} の移動を依頼しました．"
