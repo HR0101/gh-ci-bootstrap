@@ -42,5 +42,19 @@ if [ ! -f "$CHECKER" ]; then
   exit 1
 fi
 
+# rules-sync: ci-check --staged のときだけ，コミットされる内容を検証する
+if [ -f "$repo_root/.rules-sync.json" ] && command -v rules-sync >/dev/null 2>&1; then
+  rulesOption=""
+  case " $* " in *" --staged "*) rulesOption="--staged" ;; esac
+  rulesStatus=0
+  rules-sync check --scope repo ${rulesOption:+"$rulesOption"} >&2 || rulesStatus=$?
+  if [ "$rulesStatus" -eq 1 ]; then
+    echo "[rules-sync] 規約が正本と一致しません．rules-sync sync --scope repo を実行してください．" >&2
+    exit 1
+  elif [ "$rulesStatus" -ne 0 ]; then
+    echo "[rules-sync] Warning: 検証できませんでした ($rulesStatus)．" >&2
+  fi
+fi
+
 CDPATH= cd "$repo_root"
 exec python3 "$CHECKER" "$@"

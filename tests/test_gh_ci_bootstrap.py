@@ -433,6 +433,63 @@ def test_smoke_test_workflow_matches_common_ci_actions():
     assert smoke_refs - common_refs == set(), f"common-ci.yml に存在しない参照: {sorted(smoke_refs - common_refs)}"
 
 
+def test_rules_sync_connection():
+    """rules-sync の終了コードに応じて pre-commit と ci-check が止まる・警告する・何もしないことを確認する．"""
+    with tempfile.TemporaryDirectory(prefix="gh-ci-rules-") as tmp_str:
+        tmp = Path(tmp_str)
+        fake_home = tmp / "home"
+        local_bin = fake_home / ".local/bin"
+        local_bin.mkdir(parents=True)
+        args_log = tmp / "rules_args.log"
+        env_extra = {"PATH": f"{local_bin}:/usr/bin:/bin", "FAKE_RULES_LOG": str(args_log)}
+        run([str(INSTALL_SH), "--owner", "testuser"], home_dir=fake_home, env_extra=env_extra)
+
+        # 引数を記録し，指定した終了コードを返す rules-sync の代役
+        fake_rules = tmp / "rules-sync"
+        fake_rules.write_text(
+            '#!/usr/bin/env bash\necho "$*" >> "$FAKE_RULES_LOG"\nexit "${FAKE_RULES_EXIT:-0}"\n', encoding="utf-8"
+        )
+        fake_rules.chmod(0o755)
+
+        proj = tmp / "proj"
+        init_git(proj, with_commit=True, home_dir=fake_home, env_extra=env_extra)
+
+        def run_in_proj(cmd: list[str], rules_exit: int = 0) -> subprocess.CompletedProcess[str]:
+            env = {**env_extra, "FAKE_RULES_EXIT": str(rules_exit)}
+            return run(cmd, cwd=proj, home_dir=fake_home, env_extra=env, check=False)
+
+        def commit(rules_exit: int = 0) -> subprocess.CompletedProcess[str]:
+            return run_in_proj(["git", "commit", "--allow-empty", "-m", "test"], rules_exit)
+
+        # rules-sync が未導入なら，設定ファイルがあっても何もしない
+        (proj / ".rules-sync.json").write_text('{"schemaVersion": 1}\n', encoding="utf-8")
+        run_in_proj(["git", "add", ".rules-sync.json"])
+        assert commit().returncode == 0
+        assert run_in_proj(["ci-check"]).returncode == 0
+
+        # 導入済みなら，不一致（1）で止め，検証できない場合（2 以上）は警告だけ出して通す
+        (local_bin / "rules-sync").symlink_to(fake_rules)
+        for cmd, expected_args in [
+            (["git", "commit", "--allow-empty", "-m", "test"], "check --scope repo --staged"),
+            (["ci-check", "--staged"], "check --scope repo --staged"),
+            (["ci-check"], "check --scope repo"),
+        ]:
+            for rules_exit, expected_code in [(0, 0), (1, 1), (2, 0)]:
+                args_log.unlink(missing_ok=True)
+                res = run_in_proj(cmd, rules_exit)
+                assert res.returncode == expected_code, (cmd, rules_exit, res.stderr)
+                assert args_log.read_text(encoding="utf-8").splitlines() == [expected_args]
+                assert ("[rules-sync]" in res.stderr) == (rules_exit != 0)
+
+        # .rules-sync.json がないリポジトリでは呼び出さない
+        run_in_proj(["git", "rm", "-q", "--cached", ".rules-sync.json"])
+        (proj / ".rules-sync.json").unlink()
+        args_log.unlink()
+        assert commit(rules_exit=1).returncode == 0
+        assert run_in_proj(["ci-check"], rules_exit=1).returncode == 0
+        assert not args_log.exists()
+
+
 def test_install_uninstall_wrapper_hooks_and_ci_init_edge_cases():
     with tempfile.TemporaryDirectory(prefix="gh-ci-e2e-") as tmp_str:
         tmp = Path(tmp_str)
