@@ -28,6 +28,18 @@ if [ "$(git config --bool --get hooks.skipPreCommit 2>/dev/null || echo false)" 
   exit 0
 fi
 
+# rules-sync: コミットされる規約が正本と一致するかを検証する
+if command -v rules-sync >/dev/null 2>&1 && git cat-file -e :.rules-sync.json 2>/dev/null; then
+  rulesStatus=0
+  rules-sync check --scope repo --staged >&2 || rulesStatus=$?
+  if [ "$rulesStatus" -eq 1 ]; then
+    echo "[rules-sync] 規約が正本と一致しません．rules-sync sync --scope repo の結果を git add してください．" >&2
+    exit 1
+  elif [ "$rulesStatus" -ne 0 ]; then
+    echo "[rules-sync] Warning: 検証できませんでした ($rulesStatus)．" >&2
+  fi
+fi
+
 if [ -z "$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)" ]; then
   exit 0
 fi
